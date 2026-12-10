@@ -1,5 +1,4 @@
 export default async function handler(req, res) {
-  // Fresh data headers (no stale cache)
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
@@ -30,86 +29,189 @@ export default async function handler(req, res) {
   }
 
   const cnBase = "https://countriesnow.space/api/v0.1/countries";
-  const postCn = (endpoint) =>
-    fetch(`${cnBase}${endpoint}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Cache-Control": "no-cache"
-      },
-      body: JSON.stringify({ country }),
-      signal: AbortSignal.timeout(8000)
-    })
-      .then((r) => r.json())
-      .catch(() => null);
 
-  const fetchRestCountry = () =>
-    fetch(`https://restcountries.com/v3.1/name/${encodeURIComponent(country)}`, {
-      headers: { "Cache-Control": "no-cache" },
-      signal: AbortSignal.timeout(8000)
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null);
+  const postCn = async (endpoint) => {
+    try {
+      const r = await fetch(`${cnBase}${endpoint}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-cache"
+        },
+        body: JSON.stringify({ country }),
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!r.ok) return null;
+      return await r.json();
+    } catch {
+      return null;
+    }
+  };
+
+  const fetchRestCountry = async () => {
+    const urls = [
+      `https://restcountries.com/v3.1/name/${encodeURIComponent(country)}?fullText=true`,
+      `https://restcountries.com/v3.1/name/${encodeURIComponent(country)}`
+    ];
+    for (const url of urls) {
+      try {
+        const r = await fetch(url, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (compatible; DarkEmpireAPI/1.0)",
+            "Cache-Control": "no-cache"
+          },
+          signal: AbortSignal.timeout(8000)
+        });
+        if (r.ok) {
+          const json = await r.json();
+          if (Array.isArray(json) && json.length > 0) return json;
+        }
+      } catch {
+        // try next URL
+      }
+    }
+    return null;
+  };
+
+  const fetchWorldBankCountry = async (iso2OrName) => {
+    if (!iso2OrName) return null;
+    try {
+      const r = await fetch(
+        `https://api.worldbank.org/v2/country/${encodeURIComponent(iso2OrName)}?format=json`,
+        { signal: AbortSignal.timeout(8000) }
+      );
+      if (!r.ok) return null;
+      const json = await r.json();
+      if (Array.isArray(json) && Array.isArray(json[1]) && json[1][0]) {
+        return json[1][0];
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
 
   try {
-    const [restList, cnPop, cnStates, cnPos, cnCodes] = await Promise.all([
-      fetchRestCountry(),
-      postCn("/population"),
-      postCn("/states"),
-      postCn("/positions"),
-      postCn("/codes")
-    ]);
+    const [restList, cnPop, cnStates, cnPos, cnCodes, cnCapital, cnCurrency, cnFlag] =
+      await Promise.all([
+        fetchRestCountry(),
+        postCn("/population"),
+        postCn("/states"),
+        postCn("/positions"),
+        postCn("/codes"),
+        postCn("/capital"),
+        postCn("/currency"),
+        postCn("/flag/images")
+      ]);
 
-    // Match exact country name first if multiple partial matches return
     const rc = Array.isArray(restList)
       ? restList.find(
           (item) => item?.name?.common?.toLowerCase() === country.toLowerCase()
         ) || restList[0]
       : null;
 
-    if (!rc && (!cnPop || cnPop.error) && (!cnStates || cnStates.error)) {
+    const iso2 =
+      rc?.cca2 ||
+      cnCodes?.data?.code ||
+      cnCurrency?.data?.iso2 ||
+      cnFlag?.data?.iso2 ||
+      null;
+
+    const wb = !rc ? await fetchWorldBankCountry(iso2 || country) : null;
+
+    const hasAnyData = Boolean(
+      rc ||
+        wb ||
+        (cnPop && !cnPop.error) ||
+        (cnStates && !cnStates.error) ||
+        (cnCapital && !cnCapital.error) ||
+        (cnCurrency && !cnCurrency.error) ||
+        (cnFlag && !cnFlag.error)
+    );
+
+    if (!hasAnyData) {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       return res.status(404).json({
         success: false,
-        error: `Country '${country}' not found`,
+        error: `Country '${country}' not found or upstream APIs are unreachable`,
         branding
       });
     }
 
-    // Format currencies cleanly
     const currencies = rc?.currencies
       ? Object.entries(rc.currencies).map(([code, info]) => ({
           code,
           name: info.name,
           symbol: info.symbol || null
         }))
+      : cnCurrency?.data?.currency
+      ? [{ code: cnCurrency.data.currency, name: cnCurrency.data.currency, symbol: null }]
       : [];
 
-    // Latest historical population from CountriesNow if available
     const popCounts = Array.isArray(cnPop?.data?.populationCounts)
       ? cnPop.data.populationCounts
       : [];
     const latestHistoryPop = popCounts.length ? popCounts[popCounts.length - 1] : null;
 
-    // Dialing code
     const callingCode =
       rc?.idd?.root && Array.isArray(rc?.idd?.suffixes) && rc.idd.suffixes.length
         ? `${rc.idd.root}${rc.idd.suffixes.length === 1 ? rc.idd.suffixes[0] : ""}`
-        : cnCodes?.data?.dial_code || null;
+        : cnCodes?.data?.dial_code
+        ? cnCodes.data.dial_code.startsWith("+")
+          ? cnCodes.data.dial_code
+          : `+${cnCodes.data.dial_code}`
+        : null;
 
     const statesList = Array.isArray(cnStates?.data?.states)
       ? cnStates.data.states.map((s) => s.name)
       : [];
 
+    const commonName =
+      rc?.name?.common ||
+      wb?.name ||
+      cnCapital?.data?.name ||
+      cnCurrency?.data?.name ||
+      cnFlag?.data?.name ||
+      country;
+
+    const capital =
+      (Array.isArray(rc?.capital) ? rc.capital[0] : rc?.capital) ||
+      wb?.capitalCity ||
+      cnCapital?.data?.capital ||
+      null;
+
+    const lat =
+      rc?.latlng?.[0] ??
+      (wb?.latitude ? Number(wb.latitude) : null) ??
+      cnPos?.data?.lat ??
+      null;
+
+    const lng =
+      rc?.latlng?.[1] ??
+      (wb?.longitude ? Number(wb.longitude) : null) ??
+      cnPos?.data?.long ??
+      null;
+
     const payload = {
       success: true,
       fresh: true,
+      sourcesUsed: {
+        restCountries: Boolean(rc),
+        worldBank: Boolean(wb),
+        countriesNow: Boolean(
+          (cnPop && !cnPop.error) ||
+            (cnStates && !cnStates.error) ||
+            (cnCapital && !cnCapital.error) ||
+            (cnCurrency && !cnCurrency.error) ||
+            (cnFlag && !cnFlag.error)
+        )
+      },
       basic: {
-        commonName: rc?.name?.common || cnCodes?.data?.name || country,
+        commonName,
         officialName: rc?.name?.official || null,
         nativeNames: rc?.name?.nativeName ? Object.values(rc.name.nativeName) : [],
-        capital: Array.isArray(rc?.capital) ? rc.capital[0] : rc?.capital || null,
-        allCapitals: rc?.capital || [],
+        capital,
+        allCapitals: rc?.capital || (capital ? [capital] : []),
         independent: rc?.independent ?? null,
         unMember: rc?.unMember ?? null,
         status: rc?.status || null
@@ -122,25 +224,26 @@ export default async function handler(req, res) {
       },
       geography: {
         areaSqKm: rc?.area || null,
-        region: rc?.region || null,
-        subregion: rc?.subregion || null,
+        region: rc?.region || wb?.region?.value || null,
+        subregion: rc?.subregion || wb?.adminregion?.value || null,
         continents: rc?.continents || [],
         landlocked: rc?.landlocked ?? null,
         borders: rc?.borders || [],
-        coordinates: {
-          lat: rc?.latlng?.[0] ?? cnPos?.data?.lat ?? null,
-          lng: rc?.latlng?.[1] ?? cnPos?.data?.long ?? null
-        },
+        coordinates: { lat, lng },
         maps: {
-          googleMaps: rc?.maps?.googleMaps || null,
+          googleMaps:
+            rc?.maps?.googleMaps ||
+            (lat !== null && lng !== null
+              ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
+              : null),
           openStreetMaps: rc?.maps?.openStreetMaps || null
         }
       },
       economyAndCodes: {
         currencies,
         callingCode,
-        iso2: rc?.cca2 || cnCodes?.data?.code || null,
-        iso3: rc?.cca3 || null,
+        iso2,
+        iso3: rc?.cca3 || wb?.id || cnCodes?.data?.iso3 || null,
         numericCode: rc?.ccn3 || null,
         topLevelDomain: rc?.tld || [],
         fifaCode: rc?.fifa || null,
@@ -150,8 +253,8 @@ export default async function handler(req, res) {
       },
       visuals: {
         flagEmoji: rc?.flag || null,
-        flagSvg: rc?.flags?.svg || null,
-        flagPng: rc?.flags?.png || null,
+        flagSvg: rc?.flags?.svg || cnFlag?.data?.flag || null,
+        flagPng: rc?.flags?.png || cnFlag?.data?.flag || null,
         flagAlt: rc?.flags?.alt || null,
         coatOfArmsSvg: rc?.coatOfArms?.svg || null,
         coatOfArmsPng: rc?.coatOfArms?.png || null
@@ -175,8 +278,11 @@ export default async function handler(req, res) {
         ? `${Number(payload.geography.areaSqKm).toLocaleString("en-US")} km²`
         : "N/A";
       const currencyText = currencies.length
-        ? currencies.map((c) => `${c.name} (${c.code} ${c.symbol || ""})`).join(", ")
+        ? currencies.map((c) => `${c.name} (${c.code}${c.symbol ? " " + c.symbol : ""})`).join(", ")
         : "N/A";
+      const bordersText = payload.geography.borders.length
+        ? payload.geography.borders.join(", ")
+        : "Not available / None";
 
       return res.status(200).send(`<!DOCTYPE html>
 <html lang="en">
@@ -254,7 +360,7 @@ export default async function handler(req, res) {
       <div class="box"><div class="label">Region & Subregion</div><div class="val">${escapeHtml([payload.geography.region, payload.geography.subregion].filter(Boolean).join(" • ") || "N/A")}</div></div>
       <div class="box"><div class="label">Calling Code & ISO</div><div class="val">${escapeHtml(payload.economyAndCodes.callingCode || "-")} | ${escapeHtml(payload.economyAndCodes.iso2 || "-")} / ${escapeHtml(payload.economyAndCodes.iso3 || "-")}</div></div>
       <div class="box"><div class="label">Timezones</div><div class="val">${escapeHtml(payload.economyAndCodes.timezones.join(", ") || "N/A")}</div></div>
-      <div class="box"><div class="label">Border Countries</div><div class="val">${escapeHtml(payload.geography.borders.join(", ") || "None (Island)")}</div></div>
+      <div class="box"><div class="label">Border Countries</div><div class="val">${escapeHtml(bordersText)}</div></div>
       <div class="box"><div class="label">Driving Side & TLD</div><div class="val">${escapeHtml(payload.economyAndCodes.drivingSide || "-")} | ${escapeHtml(payload.economyAndCodes.topLevelDomain.join(", ") || "-")}</div></div>
       <div class="box"><div class="label">UN Member</div><div class="val">${payload.basic.unMember === true ? "Yes" : payload.basic.unMember === false ? "No" : "N/A"}</div></div>
       <div class="box"><div class="label">Provinces / States</div><div class="val">${payload.administrative.statesCount} States</div></div>
