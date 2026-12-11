@@ -73,6 +73,15 @@ const ADJECTIVE_MAP = {
   "United Arab Emirates": "Emirati"
 };
 
+function fetchWithTimeout(url, options = {}, timeoutMs = 6500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { ...options, signal: controller.signal })
+    .then((res) => (res.ok ? res.json() : null))
+    .catch(() => null)
+    .finally(() => clearTimeout(timer));
+}
+
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -93,200 +102,190 @@ export default async function handler(req, res) {
     fetchedAt: new Date().toISOString()
   };
 
-  const countryQuery = String(req.query.name || "").trim();
-
-  if (!countryQuery) {
-    return res.status(200).json({
-      success: true,
-      message: "Pass ?name=CountryName in URL (e.g. /api/country?name=Pakistan)",
-      example: "/api/country?name=Pakistan",
-      branding
-    });
-  }
-
-  const cnBase = "https://countriesnow.space/api/v0.1/countries";
-  const wikiHeaders = {
-    "User-Agent": "NexGenWorldAnalyzerAPI/3.1 (https://empire-world-analyz-api-v-01.vercel.app)",
-    "Accept": "application/json"
-  };
-
-  const fetchJson = async (url, options = {}, timeoutMs = 7000) => {
-    try {
-      const response = await fetch(url, {
-        ...options,
-        signal: AbortSignal.timeout(timeoutMs)
-      });
-      if (!response.ok) return null;
-      return await response.json();
-    } catch {
-      return null;
-    }
-  };
-
-  const postCn = (endpoint, payloadObj) =>
-    fetchJson(`${cnBase}${endpoint}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Cache-Control": "no-cache"
-      },
-      body: JSON.stringify(payloadObj)
-    });
-
-  const getWikidataEntityDetails = async (name) => {
-    const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(
-      name
-    )}&language=en&type=item&limit=5&format=json`;
-    const searchJson = await fetchJson(searchUrl, { headers: wikiHeaders }, 6500);
-    const results = Array.isArray(searchJson?.search) ? searchJson.search : [];
-
-    const bestMatch =
-      results.find((r) => (r.description || "").toLowerCase().includes("country")) ||
-      results.find((r) => r.label?.toLowerCase() === name.toLowerCase()) ||
-      results[0];
-
-    if (!bestMatch?.id) return null;
-
-    const qid = bestMatch.id;
-    const entityJson = await fetchJson(
-      `https://www.wikidata.org/wiki/Special:EntityData/${encodeURIComponent(qid)}.json`,
-      { headers: wikiHeaders },
-      7000
-    );
-
-    const entity = entityJson?.entities?.[qid];
-    if (!entity?.claims) return null;
-
-    const extractTargetQids = (prop) => {
-      const arr = entity.claims[prop];
-      if (!Array.isArray(arr)) return [];
-      return arr
-        .map((claim) => claim?.mainsnak?.datavalue?.value?.id)
-        .filter((id) => typeof id === "string" && id.startsWith("Q"));
-    };
-
-    const langIds = [...new Set(extractTargetQids("P37"))].slice(0, 6);
-    const borderIds = [...new Set(extractTargetQids("P47"))].slice(0, 15);
-    const tzIds = [...new Set(extractTargetQids("P421"))].slice(0, 6);
-    const allLookupIds = [...new Set([...langIds, ...borderIds, ...tzIds])];
-
-    let labelMap = {};
-    if (allLookupIds.length > 0) {
-      const labelsUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(
-        allLookupIds.join("|")
-      )}&props=labels&languages=en&format=json`;
-      const labelsJson = await fetchJson(labelsUrl, { headers: wikiHeaders }, 6500);
-      const entitiesMap = labelsJson?.entities || {};
-      for (const id of allLookupIds) {
-        const lbl = entitiesMap[id]?.labels?.en?.value;
-        if (lbl) labelMap[id] = lbl;
-      }
-    }
-
-    const officialName =
-      entity.claims?.P1448?.[0]?.mainsnak?.datavalue?.value?.text ||
-      entity.labels?.en?.value ||
-      name;
-
-    return {
-      qid,
-      label: entity.labels?.en?.value || name,
-      officialName,
-      languages: langIds.map((id) => labelMap[id]).filter(Boolean),
-      borders: borderIds.map((id) => labelMap[id]).filter(Boolean),
-      timezones: tzIds.map((id) => labelMap[id]).filter(Boolean)
-    };
-  };
-
-  const cleanTitleFilter = (title, countryTitle) => {
-    if (!title) return false;
-    const t = String(title).trim();
-    const low = t.toLowerCase();
-    if (low === countryTitle.toLowerCase()) return false;
-    if (low.startsWith("list of ")) return false;
-    if (low.startsWith("architecture of ")) return false;
-    if (low.startsWith("tourism in ")) return false;
-    if (low.startsWith("history of ")) return false;
-    if (low.startsWith("category:")) return false;
-    if (low.includes("people in ") || low.endsWith(" people")) return false;
-    return true;
-  };
-
-  const fetchCategoryMembers = async (categoryName, countryTitle) => {
-    const url = `https://en.wikipedia.org/w/api.php?action=query&list=categorymembers&cmtitle=${encodeURIComponent(
-      `Category:${categoryName}`
-    )}&cmnamespace=0&cmlimit=15&format=json`;
-    const json = await fetchJson(url, { headers: wikiHeaders }, 6000);
-    const members = json?.query?.categorymembers;
-    if (!Array.isArray(members)) return [];
-    return members
-      .map((m) => m.title)
-      .filter((t) => cleanTitleFilter(t, countryTitle))
-      .slice(0, 8);
-  };
-
-  const fetchSearchFallback = async (queryText, countryTitle) => {
-    const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
-      queryText
-    )}&format=json&srlimit=10&srnamespace=0`;
-    const json = await fetchJson(url, { headers: wikiHeaders }, 6000);
-    const items = json?.query?.search;
-    if (!Array.isArray(items)) return [];
-    return items
-      .map((item) => item.title)
-      .filter((t) => cleanTitleFilter(t, countryTitle))
-      .slice(0, 8);
-  };
-
-  const resolveListWithFallbacks = async (categories, fallbackSearch, countryTitle) => {
-    for (const cat of categories) {
-      const items = await fetchCategoryMembers(cat, countryTitle);
-      if (items.length > 0) return items;
-    }
-    return await fetchSearchFallback(fallbackSearch, countryTitle);
-  };
-
-  const getCountryHighlights = async (countryTitle) => {
-    const adj = ADJECTIVE_MAP[countryTitle] || countryTitle;
-
-    const [famousPlaces, famousInventions, famousPeople] = await Promise.all([
-      resolveListWithFallbacks(
-        [
-          `Tourist attractions in ${countryTitle}`,
-          `Landmarks in ${countryTitle}`,
-          `Buildings and structures in ${countryTitle}`
-        ],
-        `famous landmark monument palace mosque in ${countryTitle}`,
-        countryTitle
-      ),
-      resolveListWithFallbacks(
-        [
-          `${adj} inventions`,
-          `${countryTitle} inventions`,
-          `Inventions in ${countryTitle}`
-        ],
-        `invention invented in ${countryTitle} ${adj}`,
-        countryTitle
-      ),
-      resolveListWithFallbacks(
-        [
-          `${adj} people`,
-          `${countryTitle} people`,
-          `People from ${countryTitle}`
-        ],
-        `famous scientist writer leader born in ${countryTitle}`,
-        countryTitle
-      )
-    ]);
-
-    return {
-      famousPlaces,
-      famousInventions,
-      famousPeople
-    };
-  };
-
   try {
+    const queryObj = req.query || {};
+    const countryQuery = String(queryObj.name || "").trim();
+
+    if (!countryQuery) {
+      return res.status(200).json({
+        success: true,
+        message: "Pass ?name=CountryName in URL (e.g. /api/country?name=Pakistan)",
+        example: "/api/country?name=Pakistan",
+        branding
+      });
+    }
+
+    const cnBase = "https://countriesnow.space/api/v0.1/countries";
+    const wikiHeaders = {
+      "User-Agent": "NexGenWorldAnalyzerAPI/3.2 (https://empire-world-analyz-api-v-01.vercel.app)",
+      "Accept": "application/json"
+    };
+
+    const postCn = (endpoint, payloadObj) =>
+      fetchWithTimeout(`${cnBase}${endpoint}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-cache"
+        },
+        body: JSON.stringify(payloadObj)
+      });
+
+    const getWikidataEntityDetails = async (name) => {
+      try {
+        const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(
+          name
+        )}&language=en&type=item&limit=5&format=json`;
+        const searchJson = await fetchWithTimeout(searchUrl, { headers: wikiHeaders }, 6000);
+        const results = Array.isArray(searchJson?.search) ? searchJson.search : [];
+
+        const bestMatch =
+          results.find((r) => String(r?.description || "").toLowerCase().includes("country")) ||
+          results.find((r) => String(r?.label || "").toLowerCase() === name.toLowerCase()) ||
+          results[0];
+
+        if (!bestMatch?.id) return null;
+
+        const qid = bestMatch.id;
+        const entityJson = await fetchWithTimeout(
+          `https://www.wikidata.org/wiki/Special:EntityData/${encodeURIComponent(qid)}.json`,
+          { headers: wikiHeaders },
+          6500
+        );
+
+        const entity = entityJson?.entities?.[qid];
+        if (!entity?.claims) return null;
+
+        const extractTargetQids = (prop) => {
+          const arr = entity.claims[prop];
+          if (!Array.isArray(arr)) return [];
+          return arr
+            .map((claim) => claim?.mainsnak?.datavalue?.value?.id)
+            .filter((id) => typeof id === "string" && id.startsWith("Q"));
+        };
+
+        const langIds = [...new Set(extractTargetQids("P37"))].slice(0, 6);
+        const borderIds = [...new Set(extractTargetQids("P47"))].slice(0, 15);
+        const tzIds = [...new Set(extractTargetQids("P421"))].slice(0, 6);
+        const allLookupIds = [...new Set([...langIds, ...borderIds, ...tzIds])];
+
+        const labelMap = {};
+        if (allLookupIds.length > 0) {
+          const labelsUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(
+            allLookupIds.join("|")
+          )}&props=labels&languages=en&format=json`;
+          const labelsJson = await fetchWithTimeout(labelsUrl, { headers: wikiHeaders }, 6000);
+          const entitiesMap = labelsJson?.entities || {};
+          for (const id of allLookupIds) {
+            const lbl = entitiesMap?.[id]?.labels?.en?.value;
+            if (lbl) labelMap[id] = lbl;
+          }
+        }
+
+        const officialName =
+          entity?.claims?.P1448?.[0]?.mainsnak?.datavalue?.value?.text ||
+          entity?.labels?.en?.value ||
+          name;
+
+        return {
+          qid,
+          label: entity?.labels?.en?.value || name,
+          officialName,
+          languages: langIds.map((id) => labelMap[id]).filter(Boolean),
+          borders: borderIds.map((id) => labelMap[id]).filter(Boolean),
+          timezones: tzIds.map((id) => labelMap[id]).filter(Boolean)
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    const cleanTitleFilter = (title, countryTitle) => {
+      if (!title) return false;
+      const t = String(title).trim();
+      const low = t.toLowerCase();
+      if (low === String(countryTitle || "").toLowerCase()) return false;
+      if (low.startsWith("list of ")) return false;
+      if (low.startsWith("architecture of ")) return false;
+      if (low.startsWith("tourism in ")) return false;
+      if (low.startsWith("history of ")) return false;
+      if (low.startsWith("category:")) return false;
+      if (low.includes("people in ") || low.endsWith(" people")) return false;
+      return true;
+    };
+
+    const fetchCategoryMembers = async (categoryName, countryTitle) => {
+      const url = `https://en.wikipedia.org/w/api.php?action=query&list=categorymembers&cmtitle=${encodeURIComponent(
+        `Category:${categoryName}`
+      )}&cmnamespace=0&cmlimit=15&format=json`;
+      const json = await fetchWithTimeout(url, { headers: wikiHeaders }, 5500);
+      const members = json?.query?.categorymembers;
+      if (!Array.isArray(members)) return [];
+      return members
+        .map((m) => m?.title)
+        .filter((t) => cleanTitleFilter(t, countryTitle))
+        .slice(0, 8);
+    };
+
+    const fetchSearchFallback = async (queryText, countryTitle) => {
+      const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+        queryText
+      )}&format=json&srlimit=10&srnamespace=0`;
+      const json = await fetchWithTimeout(url, { headers: wikiHeaders }, 5500);
+      const items = json?.query?.search;
+      if (!Array.isArray(items)) return [];
+      return items
+        .map((item) => item?.title)
+        .filter((t) => cleanTitleFilter(t, countryTitle))
+        .slice(0, 8);
+    };
+
+    const resolveListWithFallbacks = async (categories, fallbackSearch, countryTitle) => {
+      for (const cat of categories) {
+        const items = await fetchCategoryMembers(cat, countryTitle);
+        if (items.length > 0) return items;
+      }
+      return await fetchSearchFallback(fallbackSearch, countryTitle);
+    };
+
+    const getCountryHighlights = async (countryTitle) => {
+      try {
+        const adj = ADJECTIVE_MAP[countryTitle] || countryTitle;
+        const [famousPlaces, famousInventions, famousPeople] = await Promise.all([
+          resolveListWithFallbacks(
+            [
+              `Tourist attractions in ${countryTitle}`,
+              `Landmarks in ${countryTitle}`,
+              `Buildings and structures in ${countryTitle}`
+            ],
+            `famous landmark monument palace mosque in ${countryTitle}`,
+            countryTitle
+          ),
+          resolveListWithFallbacks(
+            [
+              `${adj} inventions`,
+              `${countryTitle} inventions`,
+              `Inventions in ${countryTitle}`
+            ],
+            `invention invented in ${countryTitle} ${adj}`,
+            countryTitle
+          ),
+          resolveListWithFallbacks(
+            [
+              `${adj} people`,
+              `${countryTitle} people`,
+              `People from ${countryTitle}`
+            ],
+            `famous scientist writer leader born in ${countryTitle}`,
+            countryTitle
+          )
+        ]);
+        return { famousPlaces, famousInventions, famousPeople };
+      } catch {
+        return { famousPlaces: [], famousInventions: [], famousPeople: [] };
+      }
+    };
+
     const [cnCities, cnPop, cnStates, cnPos, cnCodes, cnCapital, cnCurrency, cnFlag] =
       await Promise.all([
         postCn("/cities", { country: countryQuery }),
@@ -313,20 +312,20 @@ export default async function handler(req, res) {
 
     const [wbCountry, wbPop, wbArea, wdEntity, highlights] = await Promise.all([
       iso2
-        ? fetchJson(`https://api.worldbank.org/v2/country/${encodeURIComponent(iso2)}?format=json`)
-        : null,
+        ? fetchWithTimeout(`https://api.worldbank.org/v2/country/${encodeURIComponent(iso2)}?format=json`)
+        : Promise.resolve(null),
       iso2
-        ? fetchJson(
+        ? fetchWithTimeout(
             `https://api.worldbank.org/v2/country/${encodeURIComponent(iso2)}/indicator/SP.POP.TOTL?format=json&per_page=5`
           )
-        : null,
+        : Promise.resolve(null),
       iso2
-        ? fetchJson(
+        ? fetchWithTimeout(
             `https://api.worldbank.org/v2/country/${encodeURIComponent(iso2)}/indicator/AG.SRF.TOTL.K2?format=json&per_page=5`
           )
-        : null,
+        : Promise.resolve(null),
       getWikidataEntityDetails(resolvedName),
-      getCountryHighlights(wdEntity?.label || resolvedName)
+      getCountryHighlights(resolvedName)
     ]);
 
     const wbMeta = Array.isArray(wbCountry?.[1]) ? wbCountry[1][0] : null;
@@ -338,11 +337,11 @@ export default async function handler(req, res) {
       : null;
 
     let allCities = Array.isArray(cnCities?.data)
-      ? [...new Set(cnCities.data.map((c) => String(c).trim()).filter(Boolean))]
+      ? [...new Set(cnCities.data.map((c) => String(c || "").trim()).filter(Boolean))]
       : [];
 
     const states = Array.isArray(cnStates?.data?.states)
-      ? cnStates.data.states.map((s) => s.name).filter(Boolean)
+      ? cnStates.data.states.map((s) => s?.name).filter(Boolean)
       : [];
 
     if (allCities.length === 0 && states.length > 0) {
@@ -353,7 +352,7 @@ export default async function handler(req, res) {
       for (const item of stateCityResponses) {
         if (Array.isArray(item?.data)) merged.push(...item.data);
       }
-      allCities = [...new Set(merged.map((c) => String(c).trim()).filter(Boolean))];
+      allCities = [...new Set(merged.map((c) => String(c || "").trim()).filter(Boolean))];
     }
 
     const hasData = Boolean(
@@ -383,8 +382,8 @@ export default async function handler(req, res) {
     const areaSqKm = latestWbArea?.value ? Number(latestWbArea.value) : null;
 
     const callingCode = cnCodes?.data?.dial_code
-      ? cnCodes.data.dial_code.startsWith("+")
-        ? cnCodes.data.dial_code
+      ? String(cnCodes.data.dial_code).startsWith("+")
+        ? String(cnCodes.data.dial_code)
         : `+${cnCodes.data.dial_code}`
       : null;
 
@@ -400,7 +399,7 @@ export default async function handler(req, res) {
       null;
 
     const currencyCode = cnCurrency?.data?.currency || null;
-    const mappedCurrency = currencyCode ? CURRENCY_MAP[currencyCode.toUpperCase()] : null;
+    const mappedCurrency = currencyCode ? CURRENCY_MAP[String(currencyCode).toUpperCase()] : null;
     const currencies = currencyCode
       ? [
           {
@@ -414,8 +413,8 @@ export default async function handler(req, res) {
     const timezones =
       wdEntity?.timezones?.length
         ? wdEntity.timezones
-        : iso2 && ISO2_TIMEZONES[iso2.toUpperCase()]
-        ? ISO2_TIMEZONES[iso2.toUpperCase()]
+        : iso2 && ISO2_TIMEZONES[String(iso2).toUpperCase()]
+        ? ISO2_TIMEZONES[String(iso2).toUpperCase()]
         : [];
 
     const majorHints = [
@@ -428,13 +427,13 @@ export default async function handler(req, res) {
       "London", "Manchester", "Birmingham", "New York", "Los Angeles", "Chicago", "Houston"
     ]
       .filter(Boolean)
-      .map((x) => x.toLowerCase());
+      .map((x) => String(x).toLowerCase());
 
     const prioritizedCities = allCities.filter((city) =>
-      majorHints.includes(city.toLowerCase())
+      majorHints.includes(String(city).toLowerCase())
     );
     const otherCities = allCities.filter(
-      (city) => !majorHints.includes(city.toLowerCase())
+      (city) => !majorHints.includes(String(city).toLowerCase())
     );
     const famousCities = [...prioritizedCities, ...otherCities].slice(0, 15);
 
@@ -481,16 +480,16 @@ export default async function handler(req, res) {
         callingCode,
         iso2,
         iso3: wbMeta?.id || cnCodes?.data?.iso3 || null,
-        topLevelDomain: iso2 ? [`.${iso2.toLowerCase()}`] : [],
+        topLevelDomain: iso2 ? [`.${String(iso2).toLowerCase()}`] : [],
         timezones
       },
       visuals: {
         flagSvg:
           cnFlag?.data?.flag ||
-          (iso2 ? `https://flagcdn.com/${iso2.toLowerCase()}.svg` : null),
+          (iso2 ? `https://flagcdn.com/${String(iso2).toLowerCase()}.svg` : null),
         flagPng:
           cnFlag?.data?.flag ||
-          (iso2 ? `https://flagcdn.com/w320/${iso2.toLowerCase()}.png` : null)
+          (iso2 ? `https://flagcdn.com/w320/${String(iso2).toLowerCase()}.png` : null)
       },
       highlights: {
         famousCities,
@@ -506,10 +505,11 @@ export default async function handler(req, res) {
       },
       branding
     });
-  } catch {
+  } catch (err) {
     return res.status(502).json({
       success: false,
       error: "Failed to fetch fresh country data",
+      detail: err?.message || "Unknown runtime error",
       branding
     });
   }
