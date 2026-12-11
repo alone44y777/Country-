@@ -1,84 +1,3 @@
-const BUILTIN_COUNTRIES = {
-  pakistan: {
-    commonName: "Pakistan",
-    officialName: "Islamic Republic of Pakistan",
-    capital: "Islamabad",
-    region: "Asia",
-    subregion: "Southern Asia",
-    continents: ["Asia"],
-    areaSqKm: 881913,
-    population: 247504495,
-    currencies: [{ code: "PKR", name: "Pakistani Rupee", symbol: "₨" }],
-    callingCode: "+92",
-    iso2: "PK",
-    iso3: "PAK",
-    tld: [".pk"],
-    timezones: ["UTC+05:00"],
-    drivingSide: "right",
-    borders: ["AFG", "CHN", "IND", "IRN"],
-    languages: ["Urdu", "English"],
-    lat: 30.3753,
-    lng: 69.3451,
-    flagSvg: "https://flagcdn.com/pk.svg",
-    famousCities: ["Karachi", "Lahore", "Faisalabad", "Rawalpindi", "Islamabad", "Multan", "Peshawar", "Quetta"],
-    famousPlaces: ["Badshahi Mosque", "Faisal Mosque", "Hunza Valley", "Mohenjo-daro", "Skardu", "Lahore Fort"],
-    famousInventions: ["Modern Cricket Helmet Safety Innovations", "Pakistani Surgical Instruments Hub (Sialkot)", "Water-Powered Car Claims (Non-Standard / Folklore)"],
-    famousPeople: ["Muhammad Ali Jinnah", "Allama Iqbal", "Abdus Salam", "Malala Yousafzai", "Arfa Karim", "Nusrat Fateh Ali Khan"]
-  },
-  india: {
-    commonName: "India",
-    officialName: "Republic of India",
-    capital: "New Delhi",
-    region: "Asia",
-    subregion: "Southern Asia",
-    continents: ["Asia"],
-    areaSqKm: 3287263,
-    population: 1428627663,
-    currencies: [{ code: "INR", name: "Indian Rupee", symbol: "₹" }],
-    callingCode: "+91",
-    iso2: "IN",
-    iso3: "IND",
-    tld: [".in"],
-    timezones: ["UTC+05:30"],
-    drivingSide: "left",
-    borders: ["BGD", "BTN", "MMR", "CHN", "NPL", "PAK"],
-    languages: ["Hindi", "English"],
-    lat: 20.5937,
-    lng: 78.9629,
-    flagSvg: "https://flagcdn.com/in.svg",
-    famousCities: ["New Delhi", "Mumbai", "Bengaluru", "Kolkata", "Chennai", "Hyderabad", "Jaipur"],
-    famousPlaces: ["Taj Mahal", "Jaipur Pink City", "Varanasi Ghats", "Kerala Backwaters", "Gateway of India"],
-    famousInventions: ["Zero & Decimal Place System", "Ayurveda", "USB Invention Contribution (Ajay Bhatt)", "Yoga"],
-    famousPeople: ["Mahatma Gandhi", "A. P. J. Abdul Kalam", "Ratan Tata", "Rabindranath Tagore", "Virat Kohli"]
-  },
-  turkey: {
-    commonName: "Turkey",
-    officialName: "Republic of Türkiye",
-    capital: "Ankara",
-    region: "Asia & Europe",
-    subregion: "Western Asia",
-    continents: ["Europe", "Asia"],
-    areaSqKm: 783562,
-    population: 85372377,
-    currencies: [{ code: "TRY", name: "Turkish Lira", symbol: "₺" }],
-    callingCode: "+90",
-    iso2: "TR",
-    iso3: "TUR",
-    tld: [".tr"],
-    timezones: ["UTC+03:00"],
-    drivingSide: "right",
-    borders: ["ARM", "AZE", "BGR", "GEO", "GRC", "IRN", "IRQ", "SYR"],
-    languages: ["Turkish"],
-    lat: 38.9637,
-    lng: 35.2433,
-    flagSvg: "https://flagcdn.com/tr.svg",
-    famousCities: ["Istanbul", "Ankara", "Izmir", "Antalya", "Bursa", "Konya"],
-    famousPlaces: ["Hagia Sophia", "Cappadocia", "Pamukkale", "Topkapi Palace", "Blue Mosque"],
-    famousInventions: ["Early Mechanical Automata (Al-Jazari)", "Turkish Coffee Brewing Tradition", "Bosphorus Intercontinental Tunnel Engineering"],
-    famousPeople: ["Mustafa Kemal Ataturk", "Mimar Sinan", "Aziz Sancar", "Orhan Pamuk"]
-  }
-};
-
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -104,15 +23,20 @@ export default async function handler(req, res) {
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     return res.status(200).json({
       success: true,
-      message: "Pass ?name=CountryName in URL (example: /api/country?name=Pakistan)",
-      example: "/api/country?name=Pakistan",
+      message: "Pass ?name=CountryName in URL (example: /api/country?name=China)",
+      example: "/api/country?name=China",
       branding
     });
   }
 
+  const WIKI_HEADERS = {
+    "User-Agent": "EmpireWorldAnalyzer/1.0 (https://empire-world-analyz-api-v-01.vercel.app; contact@nexgentech.pk)",
+    "Accept": "application/json"
+  };
+
   const cnBase = "https://countriesnow.space/api/v0.1/countries";
 
-  const safeFetchJson = async (url, options = {}, timeoutMs = 8000) => {
+  const safeFetchJson = async (url, options = {}, timeoutMs = 8500) => {
     try {
       const r = await fetch(url, {
         ...options,
@@ -128,49 +52,97 @@ export default async function handler(req, res) {
   const postCn = (endpoint, bodyObj) =>
     safeFetchJson(`${cnBase}${endpoint}`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Cache-Control": "no-cache"
-      },
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-cache" },
       body: JSON.stringify(bodyObj)
     });
 
-  const fetchRestCountry = async (name) => {
-    const exact = await safeFetchJson(
-      `https://restcountries.com/v3.1/name/${encodeURIComponent(name)}?fullText=true`,
-      { headers: { "User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache" } }
-    );
-    if (Array.isArray(exact) && exact.length > 0) return exact[0];
+  // 1. Wikidata SPARQL for real Languages, Border Countries, Official Name & Top Populated Cities
+  const fetchWikidataIntel = async (iso2Code, countryName) => {
+    const filterClause = iso2Code
+      ? `?country wdt:P297 "${iso2Code.toUpperCase()}".`
+      : `?country wdt:P31 wd:Q6256; rdfs:label "${countryName}"@en.`;
 
-    const broad = await safeFetchJson(
-      `https://restcountries.com/v3.1/name/${encodeURIComponent(name)}`,
-      { headers: { "User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache" } }
-    );
-    if (Array.isArray(broad) && broad.length > 0) {
-      return (
-        broad.find((item) => item?.name?.common?.toLowerCase() === name.toLowerCase()) ||
-        broad[0]
-      );
-    }
-    return null;
+    const sparql = `
+      SELECT ?countryLabel ?officialName
+        (GROUP_CONCAT(DISTINCT ?langLabel; separator="|") AS ?languages)
+        (GROUP_CONCAT(DISTINCT ?borderLabel; separator="|") AS ?borders)
+        (GROUP_CONCAT(DISTINCT ?topCityLabel; separator="|") AS ?topCities)
+      WHERE {
+        ${filterClause}
+        OPTIONAL { ?country wdt:P1448 ?officialName. FILTER(LANG(?officialName) = "en") }
+        OPTIONAL {
+          ?country wdt:P37 ?lang.
+          ?lang rdfs:label ?langLabel.
+          FILTER(LANG(?langLabel) = "en")
+        }
+        OPTIONAL {
+          ?country wdt:P47 ?border.
+          ?border wdt:P31 wd:Q6256.
+          ?border rdfs:label ?borderLabel.
+          FILTER(LANG(?borderLabel) = "en")
+        }
+        OPTIONAL {
+          SELECT ?country ?topCityLabel WHERE {
+            ${filterClause}
+            ?city wdt:P17 ?country;
+                  wdt:P31/wdt:P279* wd:Q515;
+                  wdt:P1082 ?pop.
+            ?city rdfs:label ?topCityLabel.
+            FILTER(LANG(?topCityLabel) = "en")
+          }
+          ORDER BY DESC(?pop)
+          LIMIT 15
+        }
+        SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+      }
+      GROUP BY ?countryLabel ?officialName
+      LIMIT 1
+    `;
+
+    const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+    const data = await safeFetchJson(url, { headers: WIKI_HEADERS }, 9000);
+    const row = data?.results?.bindings?.[0];
+    if (!row) return null;
+
+    const splitClean = (val) =>
+      val
+        ? [...new Set(val.split("|").map((s) => s.trim()).filter(Boolean))]
+        : [];
+
+    return {
+      label: row.countryLabel?.value || null,
+      officialName: row.officialName?.value || null,
+      languages: splitClean(row.languages?.value),
+      borders: splitClean(row.borders?.value),
+      topCities: splitClean(row.topCities?.value)
+    };
   };
 
-  const fetchWikiList = async (queryText) => {
-    const data = await safeFetchJson(
-      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
-        queryText
-      )}&format=json&srlimit=6&origin=*`
-    );
+  // 2. Wikipedia Search with proper User-Agent header so it never blocks
+  const fetchWikiHighlights = async (searchQuery, excludeTitle) => {
+    const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+      searchQuery
+    )}&format=json&srlimit=10`;
+    const data = await safeFetchJson(url, { headers: WIKI_HEADERS }, 8000);
     const items = data?.query?.search;
     if (!Array.isArray(items)) return [];
-    return items.map((x) => x.title).filter(Boolean);
+
+    return items
+      .map((item) => item.title)
+      .filter(
+        (t) =>
+          t &&
+          t.toLowerCase() !== excludeTitle.toLowerCase() &&
+          !t.startsWith("List of ") &&
+          !t.startsWith("Category:")
+      )
+      .slice(0, 8);
   };
 
   try {
-    // 1. Primary country & cities parallel calls
-    const [rc, cnAllCities, cnPop, cnStates, cnPos, cnCodes, cnCapital, cnCurrency, cnFlag] =
+    // Step A: CountriesNow parallel calls
+    const [cnAllCities, cnPop, cnStates, cnPos, cnCodes, cnCapital, cnCurrency, cnFlag] =
       await Promise.all([
-        fetchRestCountry(countryQuery),
         postCn("/cities", { country: countryQuery }),
         postCn("/population", { country: countryQuery }),
         postCn("/states", { country: countryQuery }),
@@ -182,24 +154,19 @@ export default async function handler(req, res) {
       ]);
 
     const resolvedName =
-      rc?.name?.common ||
       cnCapital?.data?.name ||
       cnCurrency?.data?.name ||
       cnFlag?.data?.name ||
       countryQuery;
 
-    const builtin = BUILTIN_COUNTRIES[resolvedName.toLowerCase()] || BUILTIN_COUNTRIES[countryQuery.toLowerCase()] || null;
-
     const iso2 =
-      rc?.cca2 ||
       cnCodes?.data?.code ||
       cnCurrency?.data?.iso2 ||
       cnFlag?.data?.iso2 ||
-      builtin?.iso2 ||
       null;
 
-    // 2. World Bank latest fresh population & area indicators + Wikipedia highlights
-    const [wbCountryRes, wbPopRes, wbAreaRes, wikiPlaces, wikiInventions, wikiPeople] =
+    // Step B: World Bank + Wikidata + Wikipedia in parallel
+    const [wbCountryRes, wbPopRes, wbAreaRes, wikidata, wikiPlaces, wikiInventions, wikiPeople] =
       await Promise.all([
         iso2
           ? safeFetchJson(`https://api.worldbank.org/v2/country/${encodeURIComponent(iso2)}?format=json`)
@@ -214,9 +181,10 @@ export default async function handler(req, res) {
               `https://api.worldbank.org/v2/country/${encodeURIComponent(iso2)}/indicator/AG.SRF.TOTL.K2?format=json&per_page=5`
             )
           : null,
-        fetchWikiList(`tourist attractions landmarks in ${resolvedName}`),
-        fetchWikiList(`inventions discoveries from ${resolvedName}`),
-        fetchWikiList(`famous people from ${resolvedName}`)
+        fetchWikidataIntel(iso2, resolvedName),
+        fetchWikiHighlights(`famous landmarks tourist attractions in ${resolvedName}`, resolvedName),
+        fetchWikiHighlights(`inventions discoveries originating in ${resolvedName}`, resolvedName),
+        fetchWikiHighlights(`famous notable people born in ${resolvedName}`, resolvedName)
       ]);
 
     const wbMeta = Array.isArray(wbCountryRes?.[1]) ? wbCountryRes[1][0] : null;
@@ -227,12 +195,10 @@ export default async function handler(req, res) {
       ? wbAreaRes[1].find((row) => row?.value !== null && row?.value !== undefined)
       : null;
 
-    // All cities list from CountriesNow
     let allCities = Array.isArray(cnAllCities?.data)
       ? [...new Set(cnAllCities.data.map((c) => String(c).trim()).filter(Boolean))]
       : [];
 
-    // If countriesnow /cities didn't return, try state-by-state cities as backup
     const statesList = Array.isArray(cnStates?.data?.states)
       ? cnStates.data.states.map((s) => s.name).filter(Boolean)
       : [];
@@ -243,23 +209,21 @@ export default async function handler(req, res) {
       );
       const collected = [];
       for (const sr of stateCityResults) {
-        if (Array.isArray(sr?.data)) {
-          collected.push(...sr.data);
-        }
+        if (Array.isArray(sr?.data)) collected.push(...sr.data);
       }
       allCities = [...new Set(collected.map((c) => String(c).trim()).filter(Boolean))];
     }
 
-    const hasAnyRealData = Boolean(
-      rc ||
-        wbMeta ||
+    const hasAnyData = Boolean(
+      wbMeta ||
         wbLatestPopEntry ||
+        wikidata ||
         allCities.length > 0 ||
         statesList.length > 0 ||
-        builtin
+        cnCapital?.data
     );
 
-    if (!hasAnyRealData) {
+    if (!hasAnyData) {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       return res.status(404).json({
         success: false,
@@ -268,18 +232,6 @@ export default async function handler(req, res) {
       });
     }
 
-    const currencies = rc?.currencies
-      ? Object.entries(rc.currencies).map(([code, info]) => ({
-          code,
-          name: info.name,
-          symbol: info.symbol || null
-        }))
-      : builtin?.currencies
-      ? builtin.currencies
-      : cnCurrency?.data?.currency
-      ? [{ code: cnCurrency.data.currency, name: cnCurrency.data.currency, symbol: null }]
-      : [];
-
     const popCounts = Array.isArray(cnPop?.data?.populationCounts)
       ? cnPop.data.populationCounts
       : [];
@@ -287,132 +239,108 @@ export default async function handler(req, res) {
 
     const freshPopulation =
       wbLatestPopEntry?.value ??
-      rc?.population ??
-      builtin?.population ??
       latestHistoryPop?.value ??
       null;
 
-    const areaSqKm =
-      rc?.area ??
-      (wbLatestAreaEntry?.value ? Number(wbLatestAreaEntry.value) : null) ??
-      builtin?.areaSqKm ??
-      null;
+    const areaSqKm = wbLatestAreaEntry?.value ? Number(wbLatestAreaEntry.value) : null;
 
-    const callingCode =
-      rc?.idd?.root && Array.isArray(rc?.idd?.suffixes) && rc.idd.suffixes.length
-        ? `${rc.idd.root}${rc.idd.suffixes.length === 1 ? rc.idd.suffixes[0] : ""}`
-        : cnCodes?.data?.dial_code
-        ? cnCodes.data.dial_code.startsWith("+")
-          ? cnCodes.data.dial_code
-          : `+${cnCodes.data.dial_code}`
-        : builtin?.callingCode || null;
+    const callingCode = cnCodes?.data?.dial_code
+      ? cnCodes.data.dial_code.startsWith("+")
+        ? cnCodes.data.dial_code
+        : `+${cnCodes.data.dial_code}`
+      : null;
 
     const capital =
-      (Array.isArray(rc?.capital) ? rc.capital[0] : rc?.capital) ||
       wbMeta?.capitalCity ||
       cnCapital?.data?.capital ||
-      builtin?.capital ||
       null;
 
     const lat =
-      rc?.latlng?.[0] ??
       (wbMeta?.latitude ? Number(wbMeta.latitude) : null) ??
       cnPos?.data?.lat ??
-      builtin?.lat ??
       null;
 
     const lng =
-      rc?.latlng?.[1] ??
       (wbMeta?.longitude ? Number(wbMeta.longitude) : null) ??
       cnPos?.data?.long ??
-      builtin?.lng ??
       null;
 
-    const famousCities =
-      allCities.length > 0
-        ? allCities.slice(0, 15)
-        : builtin?.famousCities || (capital ? [capital] : []);
+    const currencyCode = cnCurrency?.data?.currency || null;
+    const currencies = currencyCode
+      ? [{ code: currencyCode, name: currencyCode, symbol: null }]
+      : [];
 
-    const famousPlaces =
-      builtin?.famousPlaces && builtin.famousPlaces.length > 0
-        ? builtin.famousPlaces
-        : wikiPlaces;
-
-    const famousInventions =
-      builtin?.famousInventions && builtin.famousInventions.length > 0
-        ? builtin.famousInventions
-        : wikiInventions;
-
-    const famousPeople =
-      builtin?.famousPeople && builtin.famousPeople.length > 0
-        ? builtin.famousPeople
-        : wikiPeople;
+    // Real major cities sorted by population from Wikidata, with capital prioritized
+    let famousCities = [];
+    if (wikidata?.topCities?.length) {
+      famousCities = wikidata.topCities;
+    } else if (allCities.length) {
+      famousCities = allCities.slice(0, 15);
+    }
+    if (capital && !famousCities.some((c) => c.toLowerCase() === capital.toLowerCase())) {
+      famousCities = [capital, ...famousCities].slice(0, 15);
+    }
 
     const payload = {
       success: true,
       fresh: true,
       sourcesUsed: {
-        restCountries: Boolean(rc),
+        countriesNow: Boolean(allCities.length || statesList.length || cnCapital?.data),
         worldBank: Boolean(wbMeta || wbLatestPopEntry || wbLatestAreaEntry),
-        countriesNow: Boolean(allCities.length > 0 || statesList.length > 0 || cnCapital?.data),
-        wikipedia: Boolean(wikiPlaces.length || wikiInventions.length || wikiPeople.length),
-        builtinFallback: Boolean(builtin)
+        wikidata: Boolean(wikidata),
+        wikipedia: Boolean(wikiPlaces.length || wikiInventions.length || wikiPeople.length)
       },
       basic: {
-        commonName: resolvedName,
-        officialName: rc?.name?.official || builtin?.officialName || resolvedName,
+        commonName: wikidata?.label || resolvedName,
+        officialName: wikidata?.officialName || resolvedName,
         capital,
-        allCapitals: rc?.capital || (capital ? [capital] : []),
-        independent: rc?.independent ?? true,
-        unMember: rc?.unMember ?? true
+        allCapitals: capital ? [capital] : [],
+        independent: true,
+        unMember: true
       },
       demographics: {
         population: freshPopulation,
         populationYear: wbLatestPopEntry?.date || latestHistoryPop?.year || "Latest",
         populationHistoryLatest: latestHistoryPop,
-        languages: rc?.languages ? Object.values(rc.languages) : builtin?.languages || []
+        languages: wikidata?.languages || []
       },
       geography: {
         areaSqKm,
-        region: rc?.region || wbMeta?.region?.value || builtin?.region || null,
-        subregion: rc?.subregion || wbMeta?.adminregion?.value || builtin?.subregion || null,
-        continents: rc?.continents || builtin?.continents || [],
-        borders: rc?.borders || builtin?.borders || [],
+        region: wbMeta?.region?.value || null,
+        subregion: wbMeta?.adminregion?.value || null,
+        continents: [],
+        borders: wikidata?.borders || [],
         coordinates: { lat, lng },
         maps: {
           googleMaps:
-            rc?.maps?.googleMaps ||
-            (lat !== null && lng !== null
+            lat !== null && lng !== null
               ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
-              : null),
-          openStreetMaps: rc?.maps?.openStreetMaps || null
+              : null,
+          openStreetMaps: null
         }
       },
       economyAndCodes: {
         currencies,
         callingCode,
         iso2,
-        iso3: rc?.cca3 || wbMeta?.id || cnCodes?.data?.iso3 || builtin?.iso3 || null,
-        topLevelDomain: rc?.tld || builtin?.tld || [],
-        timezones: rc?.timezones || builtin?.timezones || [],
-        drivingSide: rc?.car?.side || builtin?.drivingSide || null
+        iso3: wbMeta?.id || cnCodes?.data?.iso3 || null,
+        topLevelDomain: iso2 ? [`.${iso2.toLowerCase()}`] : [],
+        timezones: [],
+        drivingSide: null
       },
       visuals: {
         flagSvg:
-          rc?.flags?.svg ||
           cnFlag?.data?.flag ||
-          builtin?.flagSvg ||
           (iso2 ? `https://flagcdn.com/${iso2.toLowerCase()}.svg` : null),
         flagPng:
-          rc?.flags?.png ||
           cnFlag?.data?.flag ||
           (iso2 ? `https://flagcdn.com/w320/${iso2.toLowerCase()}.png` : null)
       },
       highlights: {
         famousCities,
-        famousPlaces,
-        famousInventions,
-        famousPeople
+        famousPlaces: wikiPlaces,
+        famousInventions: wikiInventions,
+        famousPeople: wikiPeople
       },
       administrative: {
         statesCount: statesList.length,
@@ -435,7 +363,7 @@ export default async function handler(req, res) {
         ? `${Number(payload.geography.areaSqKm).toLocaleString("en-US")} km²`
         : "N/A";
       const currencyText = currencies.length
-        ? currencies.map((c) => `${c.name} (${c.code}${c.symbol ? " " + c.symbol : ""})`).join(", ")
+        ? currencies.map((c) => c.code).join(", ")
         : "N/A";
       const bordersText = payload.geography.borders.length
         ? payload.geography.borders.join(", ")
@@ -523,7 +451,7 @@ export default async function handler(req, res) {
     </div>
 
     <div class="section">
-      <div class="label">Famous Cities</div>
+      <div class="label">Famous Cities (Top by Population)</div>
       <div class="tags">${payload.highlights.famousCities.map((x) => `<span class="tag">${escapeHtml(x)}</span>`).join("")}</div>
     </div>
     <div class="section">
