@@ -57,6 +57,22 @@ const ISO2_TIMEZONES = {
   AU: ["UTC+08:00", "UTC+10:00"]
 };
 
+const ADJECTIVE_MAP = {
+  China: "Chinese",
+  Pakistan: "Pakistani",
+  India: "Indian",
+  Turkey: "Turkish",
+  Japan: "Japanese",
+  "United States": "American",
+  "United Kingdom": "British",
+  Germany: "German",
+  France: "French",
+  Brazil: "Brazilian",
+  Russia: "Russian",
+  "Saudi Arabia": "Saudi",
+  "United Arab Emirates": "Emirati"
+};
+
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -88,9 +104,9 @@ export default async function handler(req, res) {
     });
   }
 
-  const cnBase = "https://countriesnow.space/api/v0.1/countries"; //
+  const cnBase = "https://countriesnow.space/api/v0.1/countries";
   const wikiHeaders = {
-    "User-Agent": "NexGenWorldAnalyzerAPI/3.0 (https://empire-world-analyz-api-v-01.vercel.app)",
+    "User-Agent": "NexGenWorldAnalyzerAPI/3.1 (https://empire-world-analyz-api-v-01.vercel.app)",
     "Accept": "application/json"
   };
 
@@ -117,7 +133,6 @@ export default async function handler(req, res) {
       body: JSON.stringify(payloadObj)
     });
 
-  // Fast Wikidata entity lookup for languages, borders, officialName & timezones (P421)
   const getWikidataEntityDetails = async (name) => {
     const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(
       name
@@ -152,7 +167,7 @@ export default async function handler(req, res) {
 
     const langIds = [...new Set(extractTargetQids("P37"))].slice(0, 6);
     const borderIds = [...new Set(extractTargetQids("P47"))].slice(0, 15);
-    const tzIds = [...new Set(extractTargetQids("P421"))].slice(0, 6); //
+    const tzIds = [...new Set(extractTargetQids("P421"))].slice(0, 6);
     const allLookupIds = [...new Set([...langIds, ...borderIds, ...tzIds])];
 
     let labelMap = {};
@@ -183,41 +198,91 @@ export default async function handler(req, res) {
     };
   };
 
-  // Category members fetch for cleaner country-specific items
-  const fetchCategoryItems = async (categoryName) => {
+  const cleanTitleFilter = (title, countryTitle) => {
+    if (!title) return false;
+    const t = String(title).trim();
+    const low = t.toLowerCase();
+    if (low === countryTitle.toLowerCase()) return false;
+    if (low.startsWith("list of ")) return false;
+    if (low.startsWith("architecture of ")) return false;
+    if (low.startsWith("tourism in ")) return false;
+    if (low.startsWith("history of ")) return false;
+    if (low.startsWith("category:")) return false;
+    if (low.includes("people in ") || low.endsWith(" people")) return false;
+    return true;
+  };
+
+  const fetchCategoryMembers = async (categoryName, countryTitle) => {
     const url = `https://en.wikipedia.org/w/api.php?action=query&list=categorymembers&cmtitle=${encodeURIComponent(
       `Category:${categoryName}`
-    )}&cmnamespace=0&cmlimit=12&format=json`;
-    const json = await fetchJson(url, { headers: wikiHeaders }, 6500);
+    )}&cmnamespace=0&cmlimit=15&format=json`;
+    const json = await fetchJson(url, { headers: wikiHeaders }, 6000);
     const members = json?.query?.categorymembers;
     if (!Array.isArray(members)) return [];
-
     return members
-      .map((m) => String(m.title || "").trim())
-      .filter((title) => {
-        if (!title) return false;
-        const low = title.toLowerCase();
-        if (low.startsWith("list of ")) return false;
-        if (low.startsWith("architecture of ")) return false;
-        if (low.startsWith("tourism in ")) return false;
-        if (low.startsWith("history of ")) return false;
-        if (low.includes("people in ") || low.endsWith(" people")) return false;
-        return true;
-      })
+      .map((m) => m.title)
+      .filter((t) => cleanTitleFilter(t, countryTitle))
       .slice(0, 8);
   };
 
+  const fetchSearchFallback = async (queryText, countryTitle) => {
+    const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+      queryText
+    )}&format=json&srlimit=10&srnamespace=0`;
+    const json = await fetchJson(url, { headers: wikiHeaders }, 6000);
+    const items = json?.query?.search;
+    if (!Array.isArray(items)) return [];
+    return items
+      .map((item) => item.title)
+      .filter((t) => cleanTitleFilter(t, countryTitle))
+      .slice(0, 8);
+  };
+
+  const resolveListWithFallbacks = async (categories, fallbackSearch, countryTitle) => {
+    for (const cat of categories) {
+      const items = await fetchCategoryMembers(cat, countryTitle);
+      if (items.length > 0) return items;
+    }
+    return await fetchSearchFallback(fallbackSearch, countryTitle);
+  };
+
   const getCountryHighlights = async (countryTitle) => {
-    const [placesCat, inventionsCat, peopleCat] = await Promise.all([
-      fetchCategoryItems(`Tourist attractions in ${countryTitle}`),
-      fetchCategoryItems(`${countryTitle} inventions`),
-      fetchCategoryItems(`${countryTitle} people`)
+    const adj = ADJECTIVE_MAP[countryTitle] || countryTitle;
+
+    const [famousPlaces, famousInventions, famousPeople] = await Promise.all([
+      resolveListWithFallbacks(
+        [
+          `Tourist attractions in ${countryTitle}`,
+          `Landmarks in ${countryTitle}`,
+          `Buildings and structures in ${countryTitle}`
+        ],
+        `famous landmark monument palace mosque in ${countryTitle}`,
+        countryTitle
+      ),
+      resolveListWithFallbacks(
+        [
+          `${adj} inventions`,
+          `${countryTitle} inventions`,
+          `Inventions in ${countryTitle}`
+        ],
+        `invention invented in ${countryTitle} ${adj}`,
+        countryTitle
+      ),
+      resolveListWithFallbacks(
+        [
+          `${adj} people`,
+          `${countryTitle} people`,
+          `People from ${countryTitle}`
+        ],
+        `famous scientist writer leader born in ${countryTitle}`,
+        countryTitle
+      )
     ]);
 
     return {
-      famousPlaces: placesCat,
-      famousInventions: inventionsCat,
-      famousPeople: peopleCat
+      famousPlaces,
+      famousInventions,
+      famousPeople
     };
   };
 
@@ -261,7 +326,7 @@ export default async function handler(req, res) {
           )
         : null,
       getWikidataEntityDetails(resolvedName),
-      getCountryHighlights(resolvedName)
+      getCountryHighlights(wdEntity?.label || resolvedName)
     ]);
 
     const wbMeta = Array.isArray(wbCountry?.[1]) ? wbCountry[1][0] : null;
