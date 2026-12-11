@@ -25,8 +25,6 @@ const CURRENCY_MAP = {
   EGP: { name: "Egyptian Pound", symbol: "£" },
   ZAR: { name: "South African Rand", symbol: "R" },
   CHF: { name: "Swiss Franc", symbol: "CHF" },
-  SEK: { name: "Swedish Krona", symbol: "kr" },
-  NOK: { name: "Norwegian Krone", symbol: "kr" },
   SGD: { name: "Singapore Dollar", symbol: "S$" },
   HKD: { name: "Hong Kong Dollar", symbol: "HK$" }
 };
@@ -45,8 +43,8 @@ export default async function handler(req, res) {
   }
 
   const branding = {
-    developer: "NexGen Tech",
-    provider: "NexGen Tech Zone",
+    developer: "Dark Empire",
+    provider: "Empire Tech Zone",
     apiName: "NexGen World Analyzer API",
     fetchedAt: new Date().toISOString()
   };
@@ -64,11 +62,11 @@ export default async function handler(req, res) {
 
   const cnBase = "https://countriesnow.space/api/v0.1/countries";
   const wikiHeaders = {
-    "User-Agent": "NexGenWorldAnalyzerAPI/1.0 (https://nexgen-tech-pk.vercel.app)",
+    "User-Agent": "NexGenWorldAnalyzerAPI/2.0 (https://empire-world-analyz-api-v-01.vercel.app)",
     "Accept": "application/json"
   };
 
-  const fetchJson = async (url, options = {}, timeoutMs = 8500) => {
+  const fetchJson = async (url, options = {}, timeoutMs = 7000) => {
     try {
       const response = await fetch(url, {
         ...options,
@@ -91,84 +89,99 @@ export default async function handler(req, res) {
       body: JSON.stringify(payloadObj)
     });
 
-  const getWikidata = async (iso2, name) => {
-    const selector = iso2
-      ? `?country wdt:P297 "${iso2.toUpperCase()}".`
-      : `?country wdt:P31 wd:Q6256; rdfs:label "${name.replaceAll('"', '\\"')}"@en.`;
+  // Fast Wikidata entity lookup via wbsearchentities + Special:EntityData (no slow SPARQL timeout)
+  const getWikidataEntityDetails = async (name) => {
+    const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(
+      name
+    )}&language=en&type=item&limit=5&format=json`;
+    const searchJson = await fetchJson(searchUrl, { headers: wikiHeaders }, 6500);
+    const results = Array.isArray(searchJson?.search) ? searchJson.search : [];
 
-    const sparql = `
-      SELECT ?countryLabel ?officialName
-        (GROUP_CONCAT(DISTINCT ?langLabel; separator="|") AS ?languages)
-        (GROUP_CONCAT(DISTINCT ?borderLabel; separator="|") AS ?borders)
-        (GROUP_CONCAT(DISTINCT ?topCityLabel; separator="|") AS ?topCities)
-      WHERE {
-        ${selector}
-        OPTIONAL { ?country wdt:P1448 ?officialName. FILTER(LANG(?officialName) = "en") }
-        OPTIONAL {
-          ?country wdt:P37 ?lang.
-          ?lang rdfs:label ?langLabel.
-          FILTER(LANG(?langLabel) = "en")
-        }
-        OPTIONAL {
-          ?country wdt:P47 ?border.
-          ?border wdt:P31 wd:Q6256.
-          ?border rdfs:label ?borderLabel.
-          FILTER(LANG(?borderLabel) = "en")
-        }
-        OPTIONAL {
-          SELECT ?country ?topCityLabel WHERE {
-            ${selector}
-            ?city wdt:P17 ?country;
-                  wdt:P31/wdt:P279* wd:Q515;
-                  wdt:P1082 ?pop.
-            ?city rdfs:label ?topCityLabel.
-            FILTER(LANG(?topCityLabel) = "en")
-          }
-          ORDER BY DESC(?pop)
-          LIMIT 15
-        }
-        SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+    const bestMatch =
+      results.find((r) => (r.description || "").toLowerCase().includes("country")) ||
+      results.find((r) => r.label?.toLowerCase() === name.toLowerCase()) ||
+      results[0];
+
+    if (!bestMatch?.id) return null;
+
+    const qid = bestMatch.id;
+    const entityJson = await fetchJson(
+      `https://www.wikidata.org/wiki/Special:EntityData/${encodeURIComponent(qid)}.json`,
+      { headers: wikiHeaders },
+      7000
+    );
+
+    const entity = entityJson?.entities?.[qid];
+    if (!entity?.claims) return null;
+
+    const extractTargetQids = (prop) => {
+      const arr = entity.claims[prop];
+      if (!Array.isArray(arr)) return [];
+      return arr
+        .map((claim) => claim?.mainsnak?.datavalue?.value?.id)
+        .filter((id) => typeof id === "string" && id.startsWith("Q"));
+    };
+
+    const langIds = [...new Set(extractTargetQids("P37"))].slice(0, 8);
+    const borderIds = [...new Set(extractTargetQids("P47"))].slice(0, 15);
+    const allLookupIds = [...new Set([...langIds, ...borderIds])];
+
+    let labelMap = {};
+    if (allLookupIds.length > 0) {
+      const labelsUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(
+        allLookupIds.join("|")
+      )}&props=labels&languages=en&format=json`;
+      const labelsJson = await fetchJson(labelsUrl, { headers: wikiHeaders }, 6500);
+      const entitiesMap = labelsJson?.entities || {};
+      for (const id of allLookupIds) {
+        const lbl = entitiesMap[id]?.labels?.en?.value;
+        if (lbl) labelMap[id] = lbl;
       }
-      GROUP BY ?countryLabel ?officialName
-      LIMIT 1
-    `;
+    }
 
-    const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
-    const json = await fetchJson(url, { headers: wikiHeaders }, 9000);
-    const row = json?.results?.bindings?.[0];
-    if (!row) return null;
-
-    const splitUnique = (raw) =>
-      raw
-        ? [...new Set(raw.split("|").map((item) => item.trim()).filter(Boolean))]
-        : [];
+    const officialName =
+      entity.claims?.P1448?.[0]?.mainsnak?.datavalue?.value?.text ||
+      entity.labels?.en?.value ||
+      name;
 
     return {
-      label: row.countryLabel?.value || null,
-      officialName: row.officialName?.value || null,
-      languages: splitUnique(row.languages?.value),
-      borders: splitUnique(row.borders?.value),
-      topCities: splitUnique(row.topCities?.value)
+      qid,
+      label: entity.labels?.en?.value || name,
+      officialName,
+      languages: langIds.map((id) => labelMap[id]).filter(Boolean),
+      borders: borderIds.map((id) => labelMap[id]).filter(Boolean)
     };
   };
 
-  const searchWiki = async (queryText, excludeTitle) => {
+  // Clean Wikipedia search filtering out generic/meta/list pages
+  const searchCleanWiki = async (queryText, countryTitle) => {
     const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
       queryText
-    )}&format=json&srlimit=10`;
-    const json = await fetchJson(url, { headers: wikiHeaders }, 8000);
-    const list = json?.query?.search;
-    if (!Array.isArray(list)) return [];
+    )}&format=json&srlimit=12&srnamespace=0`;
+    const json = await fetchJson(url, { headers: wikiHeaders }, 6500);
+    const items = json?.query?.search;
+    if (!Array.isArray(items)) return [];
 
-    return list
-      .map((entry) => entry.title)
-      .filter(
-        (title) =>
-          title &&
-          title.toLowerCase() !== excludeTitle.toLowerCase() &&
-          !title.startsWith("List of ") &&
-          !title.startsWith("Category:")
-      )
+    const blockedExact = new Set([
+      countryTitle.toLowerCase(),
+      "tourist attraction",
+      "conjoined twins",
+      "posthumous birth",
+      "four great inventions"
+    ]);
+
+    return items
+      .map((item) => String(item.title || "").trim())
+      .filter((title) => {
+        if (!title) return false;
+        const low = title.toLowerCase();
+        if (blockedExact.has(low)) return false;
+        if (low.startsWith("list of ")) return false;
+        if (low.startsWith("tourism in ")) return false;
+        if (low.startsWith("history of ")) return false;
+        if (low.includes("people in ") || low.endsWith(" people")) return false;
+        return true;
+      })
       .slice(0, 8);
   };
 
@@ -197,7 +210,7 @@ export default async function handler(req, res) {
       cnFlag?.data?.iso2 ||
       null;
 
-    const [wbCountry, wbPop, wbArea, wikidata, famousPlaces, famousInventions, famousPeople] =
+    const [wbCountry, wbPop, wbArea, wdEntity, famousPlaces, famousInventions, famousPeople] =
       await Promise.all([
         iso2
           ? fetchJson(`https://api.worldbank.org/v2/country/${encodeURIComponent(iso2)}?format=json`)
@@ -212,10 +225,10 @@ export default async function handler(req, res) {
               `https://api.worldbank.org/v2/country/${encodeURIComponent(iso2)}/indicator/AG.SRF.TOTL.K2?format=json&per_page=5`
             )
           : null,
-        getWikidata(iso2, resolvedName),
-        searchWiki(`famous landmarks tourist attractions in ${resolvedName}`, resolvedName),
-        searchWiki(`inventions discoveries originating in ${resolvedName}`, resolvedName),
-        searchWiki(`famous notable people born in ${resolvedName}`, resolvedName)
+        getWikidataEntityDetails(resolvedName),
+        searchCleanWiki(`landmark monument palace mosque temple tower valley in ${resolvedName}`, resolvedName),
+        searchCleanWiki(`invention discovered in ${resolvedName}`, resolvedName),
+        searchCleanWiki(`scientist writer politician athlete born in ${resolvedName}`, resolvedName)
       ]);
 
     const wbMeta = Array.isArray(wbCountry?.[1]) ? wbCountry[1][0] : null;
@@ -248,7 +261,7 @@ export default async function handler(req, res) {
     const hasData = Boolean(
       wbMeta ||
         latestWbPop ||
-        wikidata ||
+        wdEntity ||
         allCities.length > 0 ||
         states.length > 0 ||
         cnCapital?.data
@@ -300,12 +313,26 @@ export default async function handler(req, res) {
         ]
       : [];
 
-    let famousCities = wikidata?.topCities?.length
-      ? wikidata.topCities
-      : allCities.slice(0, 15);
-    if (capital && !famousCities.some((c) => c.toLowerCase() === capital.toLowerCase())) {
-      famousCities = [capital, ...famousCities].slice(0, 15);
-    }
+    // Prioritize capital + major cities found in allCities
+    const majorHints = [
+      capital,
+      "Karachi", "Lahore", "Islamabad", "Rawalpindi", "Faisalabad", "Multan", "Peshawar", "Quetta",
+      "Beijing", "Shanghai", "Guangzhou", "Shenzhen", "Chengdu", "Chongqing", "Wuhan", "Xi'an",
+      "New Delhi", "Mumbai", "Bengaluru", "Kolkata", "Chennai", "Hyderabad",
+      "Tokyo", "Osaka", "Kyoto", "Yokohama", "Nagoya",
+      "Istanbul", "Ankara", "Izmir", "Antalya",
+      "London", "Manchester", "Birmingham", "New York", "Los Angeles", "Chicago", "Houston"
+    ]
+      .filter(Boolean)
+      .map((x) => x.toLowerCase());
+
+    const prioritizedCities = allCities.filter((city) =>
+      majorHints.includes(city.toLowerCase())
+    );
+    const otherCities = allCities.filter(
+      (city) => !majorHints.includes(city.toLowerCase())
+    );
+    const famousCities = [...prioritizedCities, ...otherCities].slice(0, 15);
 
     return res.status(200).json({
       success: true,
@@ -313,12 +340,12 @@ export default async function handler(req, res) {
       sourcesUsed: {
         countriesNow: Boolean(allCities.length || states.length || cnCapital?.data),
         worldBank: Boolean(wbMeta || latestWbPop || latestWbArea),
-        wikidata: Boolean(wikidata),
+        wikidata: Boolean(wdEntity),
         wikipedia: Boolean(famousPlaces.length || famousInventions.length || famousPeople.length)
       },
       basic: {
-        commonName: wikidata?.label || resolvedName,
-        officialName: wikidata?.officialName || resolvedName,
+        commonName: wdEntity?.label || resolvedName,
+        officialName: wdEntity?.officialName || resolvedName,
         capital,
         allCapitals: capital ? [capital] : []
       },
@@ -326,13 +353,13 @@ export default async function handler(req, res) {
         population,
         populationYear,
         populationHistoryLatest: latestHistoryPop,
-        languages: wikidata?.languages || []
+        languages: wdEntity?.languages || []
       },
       geography: {
         areaSqKm,
         region: wbMeta?.region?.value || null,
         subregion: wbMeta?.adminregion?.value || null,
-        borders: wikidata?.borders || [],
+        borders: wdEntity?.borders || [],
         coordinates: { lat, lng },
         maps: {
           googleMaps:
